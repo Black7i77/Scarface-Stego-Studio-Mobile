@@ -62,3 +62,7 @@ Avoid converting the resulting WAV to MP3/AAC or sending it through a service th
 ## Scope
 
 This project is intended for legitimate privacy, education, forensic research, and files you own or are authorised to inspect. Extracted or suspicious content is never executed by the app.
+
+## Licence
+
+Original code and documentation are [source-available under the Scarface-Stego-Studio-Mobile Non-Commercial Licence 1.0](LICENSE). Free personal and educational use, modification and sharing are permitted for non-commercial purposes with attribution. Commercial use, including resale and internal business use, requires prior written permission. Third-party terms and earlier grants remain in force. [Previous licence](https://github.com/Black7i77/Scarface-Stego-Studio-Mobile/blob/ebd26b44c3a8bbb6b35c5bd638cb047f576aa942/LICENSE).
