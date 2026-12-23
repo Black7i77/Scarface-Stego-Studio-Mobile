@@ -4,6 +4,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 
@@ -11,12 +12,49 @@ import java.io.OutputStream;
 public final class StegoCodec {
     private StegoCodec() {}
 
-    public static Bitmap decodeBitmap(InputStream in) throws Exception {
-        Bitmap src = BitmapFactory.decodeStream(in);
-        if (src == null) throw new Exception("Could not decode image.");
-        Bitmap bmp = src.copy(Bitmap.Config.ARGB_8888, true);
-        if (bmp == null) throw new Exception("Could not create editable image buffer.");
+    private static long availableHeap() {
+        Runtime vm = Runtime.getRuntime();
+        return vm.maxMemory() - (vm.totalMemory() - vm.freeMemory());
+    }
+
+    static byte[] readCarrier(InputStream in) throws Exception {
+        // Leave space for buffer growth, the final array, and processing.
+        long limit = Math.min(64L << 20, availableHeap() / 6);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        byte[] buffer = new byte[65536];
+        int count;
+        while ((count = in.read(buffer)) != -1) {
+            if ((long) bytes.size() + count > limit) {
+                throw new Exception("File too large for available memory (limit " + (limit >> 20) + " MiB).");
+            }
+            bytes.write(buffer, 0, count);
+        }
+        return bytes.toByteArray();
+    }
+
+    static void checkDimensions(int width, int height) throws Exception {
+        long pixels = (long) width * height;
+        if (width <= 0 || height <= 0 || pixels > 24_000_000L ||
+                width > 32768 || height > 32768 || pixels > availableHeap() / 8) {
+            throw new Exception("Image too large or invalid. Choose a smaller original image.");
+        }
+    }
+
+    static Bitmap decodeCarrier(byte[] bytes) throws Exception {
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+        checkDimensions(options.outWidth, options.outHeight);
+        options.inJustDecodeBounds = false;
+        options.inMutable = true;
+        options.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+        if (bmp == null) throw new Exception("Could not decode image.");
         return bmp;
+    }
+
+    public static Bitmap decodeBitmap(InputStream in) throws Exception {
+        return decodeCarrier(readCarrier(in));
     }
 
     /** Raw number of packet bytes available through RGB LSBs. */
@@ -45,19 +83,21 @@ public final class StegoCodec {
         }
 
         int w = bmp.getWidth(), h = bmp.getHeight();
-        int[] pixels = new int[w * h];
-        bmp.getPixels(pixels, 0, w, 0, 0, w, h);
+        int[] pixels = new int[w];
         int bitIndex = 0;
         int required = packet.length * 8;
-        for (int i = 0; i < pixels.length && bitIndex < required; i++) {
-            int c = pixels[i];
-            int a = Color.alpha(c), r = Color.red(c), g = Color.green(c), b = Color.blue(c);
-            if (bitIndex < required) r = (r & 0xFE) | bit(packet, bitIndex++);
-            if (bitIndex < required) g = (g & 0xFE) | bit(packet, bitIndex++);
-            if (bitIndex < required) b = (b & 0xFE) | bit(packet, bitIndex++);
-            pixels[i] = Color.argb(a, r, g, b);
+        for (int y = 0; y < h && bitIndex < required; y++) {
+            bmp.getPixels(pixels, 0, w, 0, y, w, 1);
+            for (int i = 0; i < pixels.length && bitIndex < required; i++) {
+                int c = pixels[i];
+                int a = Color.alpha(c), r = Color.red(c), g = Color.green(c), b = Color.blue(c);
+                if (bitIndex < required) r = (r & 0xFE) | bit(packet, bitIndex++);
+                if (bitIndex < required) g = (g & 0xFE) | bit(packet, bitIndex++);
+                if (bitIndex < required) b = (b & 0xFE) | bit(packet, bitIndex++);
+                pixels[i] = Color.argb(a, r, g, b);
+            }
+            bmp.setPixels(pixels, 0, w, 0, y, w, 1);
         }
-        bmp.setPixels(pixels, 0, w, 0, 0, w, h);
         if (!bmp.compress(Bitmap.CompressFormat.PNG, 100, output)) throw new Exception("Could not save PNG.");
         output.flush();
         return packet.length;
@@ -99,15 +139,17 @@ public final class StegoCodec {
     private static byte[] readLsbBytes(Bitmap bmp, int byteCount) {
         byte[] out = new byte[byteCount];
         int w = bmp.getWidth(), h = bmp.getHeight();
-        int[] pixels = new int[w * h];
-        bmp.getPixels(pixels, 0, w, 0, 0, w, h);
+        int[] pixels = new int[w];
         int bitIndex = 0, totalBits = byteCount * 8;
-        for (int c : pixels) {
-            int[] rgb = { Color.red(c), Color.green(c), Color.blue(c) };
-            for (int channel : rgb) {
-                if (bitIndex >= totalBits) return out;
-                out[bitIndex / 8] |= (byte) ((channel & 1) << (7 - (bitIndex % 8)));
-                bitIndex++;
+        for (int y = 0; y < h && bitIndex < totalBits; y++) {
+            bmp.getPixels(pixels, 0, w, 0, y, w, 1);
+            for (int pixel : pixels) {
+                for (int shift = 16; shift >= 0; shift -= 8) {
+                    if (bitIndex == totalBits) return out;
+                    int channelBit = (pixel >>> shift) & 1;
+                    out[bitIndex / 8] |= (byte) (channelBit << (7 - bitIndex % 8));
+                    bitIndex++;
+                }
             }
         }
         return out;
