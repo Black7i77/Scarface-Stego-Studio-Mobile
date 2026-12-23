@@ -27,7 +27,6 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.Arrays;
@@ -363,6 +362,7 @@ public class MainActivity extends Activity {
                     o.inJustDecodeBounds=true;
                     BitmapFactory.decodeByteArray(bytes,0,bytes.length,o);
                     if (o.outWidth <= 0 || o.outHeight <= 0) throw new Exception("Unsupported carrier. Open a decodable image or RIFF/WAVE file.");
+                    StegoCodec.checkDimensions(o.outWidth, o.outHeight);
                     kind = CarrierKind.IMAGE;
                     r.width=o.outWidth; r.height=o.outHeight;
                 }
@@ -387,9 +387,8 @@ public class MainActivity extends Activity {
 
     private void encodeTo(Uri outputUri) {
         final String msg=message;
-        final Uri inputUri=selectedUri;
         final CarrierKind kind=carrierKind;
-        final byte[] inputBytes=Arrays.copyOf(selectedBytes, selectedBytes.length);
+        final byte[] inputBytes = selectedBytes; // Selection is replaced, never modified.
         final boolean encrypted=pendingEncrypt;
         final char[] pass=Arrays.copyOf(pendingHidePassword,pendingHidePassword.length);
         clearPendingPassword();
@@ -403,9 +402,10 @@ public class MainActivity extends Activity {
                     WavStegoCodec.Result result=WavStegoCodec.encode(inputBytes,msg,pass,encrypted);
                     out.write(result.wav); out.flush(); n=result.packetBytes;
                 } else {
-                    try(InputStream in=getContentResolver().openInputStream(inputUri)) {
-                        Bitmap bmp=StegoCodec.decodeBitmap(in);
+                    Bitmap bmp = StegoCodec.decodeCarrier(inputBytes);
+                    try {
                         n=StegoCodec.encode(bmp,msg,pass,encrypted,out);
+                    } finally {
                         bmp.recycle();
                     }
                 }
@@ -418,15 +418,13 @@ public class MainActivity extends Activity {
                 runOnUiThread(()->setStatus(e.getMessage()));
             }finally{
                 Arrays.fill(pass,'\0');
-                Arrays.fill(inputBytes,(byte)0);
             }
         });
     }
 
     private void revealMessage(char[] password) {
-        final Uri uri=selectedUri;
         final CarrierKind kind=carrierKind;
-        final byte[] inputBytes=Arrays.copyOf(selectedBytes, selectedBytes.length);
+        final byte[] inputBytes = selectedBytes; // Selection is replaced, never modified.
         final char[] pass=Arrays.copyOf(password,password.length);
         Arrays.fill(password,'\0');
         setStatus("Scanning " + carrierName() + " LSB packet…");
@@ -437,9 +435,10 @@ public class MainActivity extends Activity {
                 if (kind == CarrierKind.WAV) {
                     d=WavStegoCodec.decode(inputBytes,pass);
                 } else {
-                    try(InputStream in=getContentResolver().openInputStream(uri)) {
-                        Bitmap bmp=StegoCodec.decodeBitmap(in);
+                    Bitmap bmp = StegoCodec.decodeCarrier(inputBytes);
+                    try {
                         d=StegoCodec.decode(bmp,pass);
+                    } finally {
                         bmp.recycle();
                     }
                 }
@@ -457,7 +456,6 @@ public class MainActivity extends Activity {
                 runOnUiThread(()->{revealed="";setStatus(e.getMessage());showPage(Page.REVEAL);});
             }finally{
                 Arrays.fill(pass,'\0');
-                Arrays.fill(inputBytes,(byte)0);
             }
         });
     }
@@ -468,7 +466,13 @@ public class MainActivity extends Activity {
         catch(Exception ex){setStatus(ex.getMessage());}
     }
 
-    private byte[] readAll(Uri uri) throws Exception { try(InputStream in=getContentResolver().openInputStream(uri); ByteArrayOutputStream b=new ByteArrayOutputStream()){ if(in==null)throw new Exception("Could not open media file."); byte[] buf=new byte[65536]; int n; while((n=in.read(buf))!=-1)b.write(buf,0,n); return b.toByteArray(); } }
+    private byte[] readAll(Uri uri) throws Exception {
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new Exception("Could not open media file.");
+            return StegoCodec.readCarrier(in);
+        }
+    }
+
     private String queryName(Uri uri){ try(Cursor c=getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst())return c.getString(0);}catch(Exception ignored){} return "Selected media"; }
 
     private int rawCarrierCapacity(){
